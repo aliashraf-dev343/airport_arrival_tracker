@@ -1,0 +1,84 @@
+x-app: &app
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  image: arrivals-app
+  restart: unless-stopped
+  environment: &env
+    KAFKA_BOOTSTRAP: "kafka:29092"
+  volumes:
+    - ../config:/app/config:ro
+    - ../data:/app/data:ro
+  depends_on:
+    create-topics:
+      condition: service_completed_successfully
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    environment:
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:29092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  create-topics:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    # Raw positions use one partition: rush counts need every plane, in time order.
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        make() { kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic $$1 --partitions $$2 --replication-factor 1 --config retention.ms=$$3; }
+        make flight_raw_events 1 259200000
+        make flight_processed_events 3 259200000
+        make arrival_events 1 86400000
+        make flight_dlq 1 1209600000
+
+  producer:
+    <<: *app
+    command: ["python", "producer/flight_producer.py"]
+
+  processor:
+    <<: *app
+    command: ["python", "consumer/processing_consumer.py"]
+
+  dashboard:
+    <<: *app
+    command: ["python", "dashboard/app.py"]
+    environment:
+      <<: *env
+      DASHBOARD_HOST: "0.0.0.0"
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  snowflake-sink:
+    <<: *app
+    command: ["python", "consumer/snowflake_consumer.py"]
+    profiles: ["snowflake"]
+
+volumes:
+  kafka-data:
