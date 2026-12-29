@@ -14,9 +14,37 @@ It also checks itself: after each landing it compares the real time with what it
 ## How it works
 
 ```
-live positions → producer → Kafka → processor → Kafka → dashboard
-                                        │         └───→ Snowflake
-                                        └→ bad messages (flight_dlq)
+          Live aircraft positions
+          (~100 planes, every 20 sec)
+                     │
+                     ▼
+               ┌──────────┐
+               │ PRODUCER │  names and sends the data
+               └────┬─────┘
+                    ▼
+        Kafka: flight_raw_events
+                    │
+                    ▼
+        ┌───────────────────────┐
+        │       PROCESSOR       │      bad data
+        │ • checks the data     │─────────────────► Kafka: flight_dlq
+        │ • predicts landings   │
+        │ • spots circling      │
+        │ • spots rush periods  │
+        └─────┬───────────┬─────┘
+              │           │
+   valid positions    predictions and alerts
+              ▼           ▼
+   Kafka: flight_     Kafka: arrival_events
+   processed_events       │
+              │           ├──────────► DASHBOARD
+              ▼           ▼            (ground team)
+        ┌───────────────────────┐
+        │    SNOWFLAKE SINK     │  batches, no duplicates
+        └───────────┬───────────┘
+                    ▼
+                Snowflake
+           (history and accuracy)
 ```
 
 | Part | File |
@@ -82,7 +110,4 @@ python scripts/demo.py                replay the recording at 20x speed
 Positions come from the [OpenSky Network](https://opensky-network.org). Check its terms before any
 commercial use. To use another provider, add a class to `arrivals/sources.py`.
 
-## Credits
 
-This project extends the original
-[kafka_realtime_processing](https://github.com/mughalbilal08/kafka_realtime_processing) by Bilal Iftikhar.
